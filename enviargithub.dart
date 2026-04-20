@@ -48,52 +48,90 @@ void main() async {
 
   print('\n🚀 Ejecutando comandos de Git, por favor espera...\n');
 
-  // Función auxiliar para ejecutar componentes en la consola
-  Future<void> runCommand(String command, List<String> args) async {
+  // Modificamos la función auxiliar para retornar el resultado en vez de cerrarse automáticamente
+  Future<ProcessResult> runCommand(String command, List<String> args) async {
     print('>> Ejecutando: $command ${args.join(' ')}');
+    var result = await Process.run(command, args, runInShell: true);
+    
+    if (result.stdout.toString().trim().isNotEmpty) {
+      print(result.stdout);
+    }
+    if (result.stderr.toString().trim().isNotEmpty) {
+      print(result.stderr);
+    }
+    return result;
+  }
+
+  // Metodo para limpiar sesión guardada ocultamente
+  Future<void> limpiarCredenciales() async {
+    print('🧹 Limpiando los datos de la cuenta de GitHub anterior almacenados en tu PC...');
     try {
-      // Usamos runInShell en true para que encuentre los comandos de sistema
-      var result = await Process.run(command, args, runInShell: true);
+      // Usar Git nativo para rechazar la credencial guardada
+      var process = await Process.start('git', ['credential', 'reject']);
+      process.stdin.writeln('protocol=https');
+      process.stdin.writeln('host=github.com');
+      await process.stdin.close();
+      await process.exitCode;
       
-      // Mostrar la salida del comando si hay alguna
-      if (result.stdout.toString().trim().isNotEmpty) {
-        print(result.stdout);
-      }
-      
-      // Mostrar mensajes de error o advertencias (Git a veces usa stderr para mensajes normales)
-      if (result.stderr.toString().trim().isNotEmpty) {
-        print(result.stderr);
-      }
-      
-      if (result.exitCode != 0) {
-        print('\n❌ El comando falló. Código de error: ${result.exitCode}');
-        print('Deteniendo el asistente...');
-        exit(result.exitCode);
-      }
+      // Asegurarnos en Windows matando llaves típicas de credenciales de Git
+      await Process.run('cmdkey', ['/delete:LegacyGeneric:target=git:https://github.com'], runInShell: true);
+      await Process.run('cmdkey', ['/delete:git:https://github.com'], runInShell: true);
     } catch (e) {
-      print('\n❌ Ocurrió un error al intentar ejecutar "$command": $e');
-      print('Asegúrate de tener Git instalado en tu computadora.');
-      exit(1);
+      // Falla silenciosa
     }
   }
 
   // Secuencia de comandos Git
-  await runCommand('git', ['init']); // Inicializamos git si no está iniciado
-  await runCommand('git', ['add', '.']); // Agregamos todos los archivos
-  await runCommand('git', ['commit', '-m', commitMessage]); // Hacemos el commit
-  await runCommand('git', ['branch', '-M', branchName]); // Forzamos / establecemos la rama
+  var initRes = await runCommand('git', ['init']);
+  if (initRes.exitCode != 0) { print('❌ Falló al inicializar Git.'); exit(initRes.exitCode); }
   
-  // Agregar o actualizar el destino remoto (origin)
+  var addRes = await runCommand('git', ['add', '.']);
+  if (addRes.exitCode != 0) { print('❌ Falló al agregar archivos.'); exit(addRes.exitCode); }
+  
+  await runCommand('git', ['commit', '-m', commitMessage]); 
+  
+  var branchRes = await runCommand('git', ['branch', '-M', branchName]);
+  if (branchRes.exitCode != 0) { print('❌ Falló al cambiar la rama.'); exit(branchRes.exitCode); }
+  
   var remoteResult = await Process.run('git', ['remote'], runInShell: true);
   if (remoteResult.stdout.toString().contains('origin')) {
-    print('ℹ️ El repositorio ya tiene un destino "origin". Se actualizará a la nueva URL...');
     await runCommand('git', ['remote', 'set-url', 'origin', repoUrl.trim()]);
   } else {
     await runCommand('git', ['remote', 'add', 'origin', repoUrl.trim()]);
   }
 
-  // Push al repositorio remoto (GitHub)
-  await runCommand('git', ['push', '-u', 'origin', branchName]);
+  // Intentamos Hacer Push original
+  var pushRes = await runCommand('git', ['push', '-u', 'origin', branchName]);
+  
+  // SI EL PUSH FALLA, interceptamos el error
+  if (pushRes.exitCode != 0) {
+    String errorLog = pushRes.stderr.toString();
+    
+    // Verificamos si es Error 403 (Permisos / Cuenta incorrecta en PC compartida)
+    if (errorLog.contains('403') || errorLog.contains('Permission')) {
+      print('\n====================================================');
+      print('⚠️ ERROR DE PERMISOS DETECTADO (Error 403) ⚠️');
+      print('La computadora está intentando usar una cuenta de GitHub diferente.');
+      print('====================================================\n');
+      
+      // Automáticamente limpiamos sin sacar de la experiencia
+      await limpiarCredenciales();
+      
+      print('\n🔄 Reintentando la subida para forzar un nuevo inicio de sesión...');
+      print('❗️ PRESTA ATENCIÓN: Se te pedirá ingresar nuevamente al navegador. ¡USA TU PROPIA CUENTA!');
+      
+      // Reintentamos el push
+      var pushRetry = await runCommand('git', ['push', '-u', 'origin', branchName]);
+      
+      if (pushRetry.exitCode != 0) {
+        print('\n❌ El segundo intento falló. Código de error: ${pushRetry.exitCode}');
+        exit(pushRetry.exitCode);
+      }
+    } else {
+      print('\n❌ El comando de subida falló. Código: ${pushRes.exitCode}');
+      exit(pushRes.exitCode); // Salir si es un error distinto a permisos
+    }
+  }
 
   print('\n====================================================');
   print(' ✅ ¡PROCESO COMPLETADO EXITOSAMENTE! ✅ ');
