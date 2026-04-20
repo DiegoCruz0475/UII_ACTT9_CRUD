@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.daca1"
+    namespace = "com.example.inmobiliaria.yeyo"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
